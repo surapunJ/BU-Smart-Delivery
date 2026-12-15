@@ -1,0 +1,379 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // Global Safety Net (Default Deny)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Core Identity & Validation Primitives
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'surapun.j@bu.ac.th' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasActiveStaffProfile() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'ACTIVE' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['Hub Staff', 'Delivery Staff', 'System Admin'];
+    }
+
+    function isStaffOrAdmin() {
+      return isAdmin() || hasActiveStaffProfile();
+    }
+
+    // =========================================================================
+    // Blueprint Validation Helpers (Verbatim Bounds from firebase-blueprint.json)
+    // =========================================================================
+    function isValidRole(role) {
+      return role in ['Sender', 'Hub Staff', 'Delivery Staff', 'Recipient', 'System Admin'];
+    }
+
+    function isValidAccountStatus(status) {
+      return status in ['PENDING', 'ACTIVE'];
+    }
+
+    function isValidItemType(itemType) {
+      return itemType in ['DOCUMENT', 'PARCEL', 'EQUIPMENT'];
+    }
+
+    function isValidDeliveryStatus(status) {
+      return status in [
+        'PENDING_DROP_OFF',
+        'RECEIVED_AT_HUB',
+        'SORTING',
+        'READY_FOR_DELIVERY',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'DELIVERY_FAILED',
+        'RETURNED',
+        'CANCELLED'
+      ];
+    }
+
+    function isTerminalDeliveryStatus(status) {
+      return status in ['DELIVERED', 'RETURNED', 'CANCELLED'];
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'name',
+          'email',
+          'department',
+          'role',
+          'accountStatus',
+          'pdpaAccepted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'name',
+          'email',
+          'department',
+          'role',
+          'accountStatus',
+          'pdpaAccepted',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 120 &&
+        data.role is string && isValidRole(data.role) &&
+        data.accountStatus is string && isValidAccountStatus(data.accountStatus) &&
+        data.pdpaAccepted is bool && data.pdpaAccepted == true &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 150 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['code', 'name', 'building', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'building', 'active', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        data.building is string && data.building.size() >= 1 && data.building.size() <= 100 &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDelivery(data) {
+      return data.keys().hasAll([
+          'trackingNo',
+          'itemType',
+          'description',
+          'urgent',
+          'senderUid',
+          'senderName',
+          'originDepartment',
+          'recipientName',
+          'destinationDepartment',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'trackingNo',
+          'itemType',
+          'description',
+          'urgent',
+          'senderUid',
+          'senderName',
+          'originDepartment',
+          'recipientName',
+          'recipientEmail',
+          'destinationDepartment',
+          'assignedCourier',
+          'status',
+          'note',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.trackingNo is string && data.trackingNo.size() >= 6 && data.trackingNo.size() <= 32 && data.trackingNo.matches('^[A-Z0-9\\-]+$') &&
+        data.itemType is string && isValidItemType(data.itemType) &&
+        data.description is string && data.description.size() >= 4 && data.description.size() <= 300 &&
+        data.urgent is bool &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100 &&
+        data.originDepartment is string && data.originDepartment.size() >= 1 && data.originDepartment.size() <= 120 &&
+        data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 100 &&
+        (!('recipientEmail' in data) || (data.recipientEmail is string && data.recipientEmail.size() <= 150)) &&
+        data.destinationDepartment is string && data.destinationDepartment.size() >= 1 && data.destinationDepartment.size() <= 120 &&
+        (!('assignedCourier' in data) || (data.assignedCourier is string && data.assignedCourier.size() <= 100)) &&
+        data.status is string && isValidDeliveryStatus(data.status) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeliveryEvent(data) {
+      return data.keys().hasAll([
+          'state',
+          'title',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'location',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'state',
+          'title',
+          'actorUid',
+          'actorName',
+          'actorRole',
+          'location',
+          'remark',
+          'createdAt'
+        ]) &&
+        data.state is string && isValidDeliveryStatus(data.state) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100 &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 60 &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 120 &&
+        (!('remark' in data) || (data.remark is string && data.remark.size() <= 300)) &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. User Profiles (Strict PII Isolation: Owner or Admin only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && (isAdmin() || resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(userId) &&
+        isVerifiedUser() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().uid == userId &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isAdmin() && incoming().role == 'System Admin' && incoming().accountStatus == 'ACTIVE') ||
+          (incoming().role == 'Sender' && incoming().accountStatus == 'PENDING')
+        );
+
+      allow update: if isValidId(userId) &&
+        isVerifiedUser() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'accountStatus', 'department', 'name', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().accountStatus == existing().accountStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 2. Admin Grants
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isAdmin() &&
+        isValidAdminGrant(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    // 3. University Departments Directory (Non-PII reference data)
+    match /departments/{departmentId} {
+      allow get: if isValidId(departmentId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create: if isValidId(departmentId) &&
+        isAdmin() &&
+        isValidDepartment(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(departmentId) &&
+        isAdmin() &&
+        isValidDepartment(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'building', 'active', 'updatedAt']);
+      allow delete: if isValidId(departmentId) && isAdmin();
+    }
+
+    // 4. Deliveries (RBAC + Owner + Recipient Scoped)
+    match /deliveries/{deliveryId} {
+      allow get: if isValidId(deliveryId) && isVerifiedUser() && (
+        isStaffOrAdmin() ||
+        existing().senderUid == request.auth.uid ||
+        ('recipientEmail' in existing() && existing().recipientEmail == request.auth.token.email)
+      );
+
+      allow list: if isVerifiedUser() && (
+        isStaffOrAdmin() ||
+        resource.data.senderUid == request.auth.uid ||
+        ('recipientEmail' in resource.data && resource.data.recipientEmail == request.auth.token.email)
+      );
+
+      allow create: if isValidId(deliveryId) &&
+        isVerifiedUser() &&
+        isValidDelivery(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().status == 'PENDING_DROP_OFF' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(deliveryId) &&
+        isVerifiedUser() &&
+        isValidDelivery(incoming()) &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().trackingNo == existing().trackingNo &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedCourier', 'description', 'urgent', 'note', 'updatedAt'])
+          ) ||
+          (
+            hasActiveStaffProfile() &&
+            !isTerminalDeliveryStatus(existing().status) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedCourier', 'updatedAt'])
+          ) ||
+          (
+            existing().senderUid == request.auth.uid &&
+            existing().status == 'PENDING_DROP_OFF' &&
+            incoming().status == 'CANCELLED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // 5. Delivery Events Subcollection (Master Gate + Atomic Parent Check + Immutable)
+      match /events/{eventId} {
+        allow get: if isValidId(deliveryId) && isValidId(eventId) && isVerifiedUser() && (
+          isStaffOrAdmin() ||
+          get(/databases/$(database)/documents/deliveries/$(deliveryId)).data.senderUid == request.auth.uid ||
+          ('recipientEmail' in get(/databases/$(database)/documents/deliveries/$(deliveryId)).data &&
+            get(/databases/$(database)/documents/deliveries/$(deliveryId)).data.recipientEmail == request.auth.token.email)
+        );
+
+        allow list: if isValidId(deliveryId) && isVerifiedUser() && (
+          isStaffOrAdmin() ||
+          get(/databases/$(database)/documents/deliveries/$(deliveryId)).data.senderUid == request.auth.uid ||
+          ('recipientEmail' in get(/databases/$(database)/documents/deliveries/$(deliveryId)).data &&
+            get(/databases/$(database)/documents/deliveries/$(deliveryId)).data.recipientEmail == request.auth.token.email)
+        );
+
+        allow create: if isValidId(deliveryId) &&
+          isValidId(eventId) &&
+          isVerifiedUser() &&
+          isValidDeliveryEvent(incoming()) &&
+          incoming().actorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/deliveries/$(deliveryId)) &&
+          (
+            isStaffOrAdmin() ||
+            getAfter(/databases/$(database)/documents/deliveries/$(deliveryId)).data.senderUid == request.auth.uid
+          );
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

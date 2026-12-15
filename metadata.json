@@ -1,0 +1,6 @@
+{
+  "name": "BU Smart Delivery",
+  "description": "ระบบบริหารจัดการการรับ-ส่งเอกสารและสิ่งของภายในมหาวิทยาลัยกรุงเทพผ่าน Central Hub (Module 1: Foundation & UI Prototype)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
