@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { Eye, LogIn, QrCode, RefreshCw } from 'lucide-react';
-import { DeliveryRecord, HubQueueTab } from '../types/delivery';
+import React, { useEffect, useState } from 'react';
+import { Eye, LogIn, Search, RefreshCw } from 'lucide-react';
+import { DeliveryRecord, HubQueueTab, UserRoleName } from '../types/delivery';
+import { callPrivateApi } from '../services/appScriptApi';
 import { groupDeliveriesForHub, ITEM_TYPE_LABEL } from '../utils/deliveryLogic';
 import { GlassButton } from '../components/ui/GlassButton';
 import { DemoNotice, StatusBadge } from '../components/ui/StatusBadge';
@@ -10,10 +11,11 @@ interface CentralHubPageProps {
   deliveries: DeliveryRecord[];
   isLiveMode: boolean;
   isStaffOrAdmin: boolean;
+  userRole?: UserRoleName | null;
+  currentUid?: string;
   onSignIn: () => void;
   onSelectTracking: (trackingNo: string) => void;
   onOpenStatusModal: (delivery: DeliveryRecord) => void;
-  onShowUnavailableToast: (featureName: string) => void;
 }
 
 const HUB_TABS: { id: HubQueueTab; label: string; description: string }[] = [
@@ -43,12 +45,37 @@ export function CentralHubPage({
   deliveries,
   isLiveMode,
   isStaffOrAdmin,
+  userRole = null,
+  currentUid,
   onSignIn,
   onSelectTracking,
   onOpenStatusModal,
-  onShowUnavailableToast,
 }: CentralHubPageProps) {
   const [activeTab, setActiveTab] = useState<HubQueueTab>('incoming');
+  const [couriers, setCouriers] = useState<Array<{ uid: string; name: string; department: string }>>([]);
+  const [selectedCouriers, setSelectedCouriers] = useState<Record<string, string>>({});
+  const [assigningId, setAssigningId] = useState<string | null>(null);
+  const [assignmentMessage, setAssignmentMessage] = useState('');
+  const [trackingSearch, setTrackingSearch] = useState('');
+  const canAssign = userRole === 'Hub Staff' || userRole === 'System Admin';
+
+  useEffect(() => {
+    if (!isLiveMode || !canAssign) return;
+    callPrivateApi<Array<{ uid: string; name: string; department: string }>>('hub.couriers.list')
+      .then(setCouriers)
+      .catch(error => setAssignmentMessage(error instanceof Error ? error.message : 'โหลดรายชื่อผู้นำส่งไม่สำเร็จ'));
+  }, [isLiveMode, canAssign]);
+
+  const assignCourier = async (delivery: DeliveryRecord) => {
+    const courierUid = selectedCouriers[delivery.id];
+    if (!courierUid) { setAssignmentMessage('กรุณาเลือกเจ้าหน้าที่นำส่ง'); return; }
+    setAssigningId(delivery.id); setAssignmentMessage('');
+    try {
+      const result = await callPrivateApi<{ courierName: string }>('deliveries.assign', { deliveryId: delivery.id, courierUid });
+      setAssignmentMessage(`มอบหมาย ${result.courierName} ให้ ${delivery.trackingNo} แล้ว`);
+    } catch (error) { setAssignmentMessage(error instanceof Error ? error.message : 'มอบหมายงานไม่สำเร็จ'); }
+    finally { setAssigningId(null); }
+  };
   const queues = groupDeliveriesForHub(deliveries);
   const currentList = queues[activeTab];
   const currentTabInfo = HUB_TABS.find((t) => t.id === activeTab)!;
@@ -125,14 +152,10 @@ export function CentralHubPage({
           })}
         </div>
 
-        <GlassButton
-          variant="secondary"
-          size="md"
-          onClick={() => onShowUnavailableToast('สแกน QR Code รับเข้า Central Hub')}
-          icon={<QrCode className="w-4 h-4 text-slate-400" aria-hidden="true" />}
-        >
-          สแกน QR (เร็วๆ นี้)
-        </GlassButton>
+        <form onSubmit={event => { event.preventDefault(); if (trackingSearch.trim()) onSelectTracking(trackingSearch.trim()); }} className="flex items-center gap-2 min-w-0">
+          <input value={trackingSearch} onChange={event => setTrackingSearch(event.target.value)} placeholder="ค้นหา Tracking No." aria-label="ค้นหาเลขติดตามใน Central Hub" className="w-44 sm:w-56 rounded-xl border border-slate-200 bg-white/90 px-3 py-2 text-xs" />
+          <GlassButton type="submit" variant="secondary" size="md" disabled={!trackingSearch.trim()} icon={<Search className="w-4 h-4 text-slate-400" aria-hidden="true" />}>ค้นหา</GlassButton>
+        </form>
       </div>
 
       {/* Queue Description */}
@@ -142,6 +165,8 @@ export function CentralHubPage({
           ทั้งหมด {currentList.length} รายการ
         </span>
       </div>
+
+      {assignmentMessage && <p role="status" className="text-xs text-slate-600 px-1">{assignmentMessage}</p>}
 
       {/* Queue Items */}
       {currentList.length === 0 ? (
@@ -205,7 +230,7 @@ export function CentralHubPage({
                 >
                   ดูรายละเอียด
                 </GlassButton>
-                {(!isLiveMode || isStaffOrAdmin) && (
+                {(!isLiveMode || (isStaffOrAdmin && (userRole !== 'Delivery Staff' || (item.assignedCourierUid === currentUid && [ 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY' ].includes(item.status))))) && (
                   <GlassButton
                     variant="blue"
                     size="sm"
@@ -216,6 +241,18 @@ export function CentralHubPage({
                   </GlassButton>
                 )}
               </div>
+              {isLiveMode && canAssign && item.status === 'READY_FOR_DELIVERY' && (
+                <div className="rounded-2xl border border-blue-100 bg-blue-50/60 p-3 space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">มอบหมายเจ้าหน้าที่นำส่ง</p>
+                  <div className="flex flex-wrap gap-2">
+                    <select aria-label={`เลือกเจ้าหน้าที่นำส่ง ${item.trackingNo}`} value={selectedCouriers[item.id] || ''} onChange={e => setSelectedCouriers(prev => ({ ...prev, [item.id]: e.target.value }))} className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
+                      <option value="">เลือก Delivery Staff</option>
+                      {couriers.map(courier => <option key={courier.uid} value={courier.uid}>{courier.name} · {courier.department}</option>)}
+                    </select>
+                    <GlassButton variant="blue" size="sm" disabled={assigningId === item.id || couriers.length === 0} onClick={() => void assignCourier(item)}>{assigningId === item.id ? 'กำลังมอบหมาย…' : 'มอบหมาย'}</GlassButton>
+                  </div>
+                </div>
+              )}
             </article>
           ))}
         </div>

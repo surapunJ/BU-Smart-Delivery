@@ -7,6 +7,7 @@ import {
   createDemoTrackingNo,
   filterDeliveries,
   getSuggestedNextStates,
+  getAllowedNextStatesForRole,
   groupDeliveriesForHub,
   validateCreateDeliveryForm,
 } from './deliveryLogic';
@@ -78,6 +79,7 @@ test('validateCreateDeliveryForm catches empty fields and identical departments'
     senderName: 'กิตติภพ ตัวอย่าง',
     originDepartment: 'สำนักเทคโนโลยีสารสนเทศ (ตัวอย่าง)',
     recipientName: 'สุชาดา จำลอง',
+    recipientEmail: 'recipient@bu.ac.th',
     destinationDepartment: 'ฝ่ายการเงินและบัญชี (ตัวอย่าง)',
     urgent: true,
   });
@@ -95,4 +97,13 @@ test('getSuggestedNextStates returns expected Central Hub transitions', () => {
 test('createDemoTrackingNo produces BU-DEMO-prefixed code', () => {
   const code = createDemoTrackingNo(8);
   assert.match(code, /^BU-DEMO-\d{4}$/);
+});
+
+
+test('role-based transitions never expose DELIVERED and enforce workflow order', () => {
+  assert.deepEqual(getAllowedNextStatesForRole(DeliveryState.PENDING_DROP_OFF, 'Hub Staff', false), [DeliveryState.RECEIVED_AT_HUB]);
+  assert.deepEqual(getAllowedNextStatesForRole(DeliveryState.PENDING_DROP_OFF, 'Sender', true), [DeliveryState.CANCELLED]);
+  assert.deepEqual(getAllowedNextStatesForRole(DeliveryState.OUT_FOR_DELIVERY, 'Delivery Staff', false), [DeliveryState.DELIVERY_FAILED]);
+  assert.equal(getAllowedNextStatesForRole(DeliveryState.OUT_FOR_DELIVERY, 'System Admin', false).includes(DeliveryState.DELIVERED), false);
+  assert.deepEqual(getAllowedNextStatesForRole(DeliveryState.DELIVERED, 'System Admin', false), []);
 });

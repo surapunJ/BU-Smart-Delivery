@@ -2,21 +2,23 @@ import { User } from 'firebase/auth';
 import {
   collection,
   doc,
+  where,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
   orderBy,
+  or,
   query,
   Timestamp,
   Unsubscribe,
-  where,
 } from 'firebase/firestore';
+import { DEMO_DEPARTMENTS } from '../data/mockDeliveries';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
-  handleFirestoreError,
   isUniversityEmail,
+  handleFirestoreError,
   OperationType,
 } from '../firebase';
 import {
@@ -29,17 +31,29 @@ import {
   FirestoreUserProfile,
   UserRoleName,
 } from '../types/delivery';
-import {
-  createDeliveryViaApi,
-  fetchAllUsersViaApi,
-  fetchAuditLogsViaApi,
-  registerUserViaApi,
-  seedDepartmentsViaApi,
-  seedSampleDeliveriesViaApi,
-  ServerAuditLogEntry,
-  updateDeliveryStatusViaApi,
-  updateUserRoleViaApi,
-} from './privateApiClient';
+import { getAllowedNextStatesForRole } from '../utils/deliveryLogic';
+import { callPrivateApi, ServerAuditLogEntry } from './appScriptApi';
+import { BLUEPRINT_BOUNDS, clampText } from '../utils/payloadConstraints';
+
+export interface ServerSessionInfo {
+  uid: string;
+  email: string;
+  name: string;
+  department: string;
+  role: UserRoleName;
+  accountStatus: 'ACTIVE' | 'PENDING';
+  registered: boolean;
+  isAdmin: boolean;
+  isStaffOrAdmin: boolean;
+}
+
+export function verifyClosedSystemSession(): Promise<ServerSessionInfo> {
+  return callPrivateApi<ServerSessionInfo>('auth.me');
+}
+
+export function fetchAdminAuditLogs(limitCount = 50): Promise<ServerAuditLogEntry[]> {
+  return callPrivateApi<ServerAuditLogEntry[]>('admin.auditLogs', { limit: limitCount });
+}
 
 function formatThaiTimestamp(ts: unknown): string {
   if (ts instanceof Timestamp) {
@@ -105,20 +119,27 @@ export async function registerUserProfile(
   name: string,
   department: string
 ): Promise<FirestoreUserProfile> {
-  return registerUserViaApi(user, name, department);
+  if (!user.emailVerified || !isUniversityEmail(user.email)) throw new Error('อนุญาตเฉพาะบัญชี @bu.ac.th ที่ยืนยันอีเมลแล้ว');
+  const result = await callPrivateApi<{ accountStatus: 'ACTIVE' | 'PENDING'; profile: { name: string; department: string; role: UserRoleName } }>(
+    'registration.submit', { name, department, pdpaAccepted: true }
+  );
+  return {
+    uid: user.uid, email: user.email || '', name: result.profile.name,
+    department: result.profile.department, role: result.profile.role,
+    accountStatus: result.accountStatus, pdpaAccepted: true
+  };
 }
 
-export async function fetchAllUsersForAdmin(user: User): Promise<FirestoreUserProfile[]> {
-  return fetchAllUsersViaApi(user);
+export async function fetchAllUsersForAdmin(): Promise<FirestoreUserProfile[]> {
+  return callPrivateApi<FirestoreUserProfile[]>('admin.users.list');
 }
 
 export async function updateUserRoleOrStatus(
-  user: User,
   targetUid: string,
   nextRole: UserRoleName,
   nextStatus: 'ACTIVE' | 'PENDING'
 ): Promise<void> {
-  await updateUserRoleViaApi(user, targetUid, nextRole, nextStatus);
+  await callPrivateApi('admin.users.update', { uid: targetUid, role: nextRole, accountStatus: nextStatus });
 }
 
 export async function fetchDepartmentsFromFirestore(): Promise<DemoDepartment[]> {
@@ -141,8 +162,17 @@ export async function fetchDepartmentsFromFirestore(): Promise<DemoDepartment[]>
   }
 }
 
-export async function seedStarterDepartments(user: User): Promise<number> {
-  return seedDepartmentsViaApi(user);
+export async function seedStarterDepartments(): Promise<number> {
+  const existing = await fetchDepartmentsFromFirestore();
+  const existingIds = new Set(existing.map((d) => d.id));
+  const missing = DEMO_DEPARTMENTS.slice(0, 10).filter((d) => !existingIds.has(d.id));
+  for (const dept of missing) {
+    await callPrivateApi('admin.departments.upsert', {
+      id: dept.id, code: dept.code.toUpperCase(), name: dept.name,
+      building: dept.building, active: dept.active
+    });
+  }
+  return missing.length;
 }
 
 export function subscribeLiveDeliveries(
@@ -152,16 +182,15 @@ export function subscribeLiveDeliveries(
   onError: (err: Error) => void
 ): Unsubscribe {
   if (!user.emailVerified || !isUniversityEmail(user.email)) {
-    onError(new Error('จำกัดการเข้าถึงเฉพาะบัญชี @bu.ac.th ที่ยืนยันตัวตนแล้วเท่านั้น'));
+    onError(new Error('อนุญาตเฉพาะบัญชีมหาวิทยาลัยกรุงเทพ (@bu.ac.th) เท่านั้น'));
     return () => {};
   }
-
   const path = 'deliveries';
   const canReadAll = isStaffOrAdminProfile(user, profile);
 
   const q = canReadAll
     ? query(collection(db, path), orderBy('updatedAt', 'desc'), limit(50))
-    : query(collection(db, path), where('senderUid', '==', user.uid), limit(50));
+    : query(collection(db, path), or(where('senderUid', '==', user.uid), where('recipientEmail', '==', user.email || '')), limit(50));
 
   return onSnapshot(
     q,
@@ -181,6 +210,7 @@ export function subscribeLiveDeliveries(
           recipientEmail: data.recipientEmail ? String(data.recipientEmail) : undefined,
           destinationDepartment: String(data.destinationDepartment ?? ''),
           assignedCourier: data.assignedCourier ? String(data.assignedCourier) : undefined,
+          assignedCourierUid: data.assignedCourierUid ? String(data.assignedCourierUid) : undefined,
           status: (data.status as DeliveryState) ?? DeliveryState.PENDING_DROP_OFF,
           note: data.note ? String(data.note) : undefined,
           createdAt: formatThaiTimestamp(data.createdAt),
@@ -196,7 +226,7 @@ export function subscribeLiveDeliveries(
       try {
         handleFirestoreError(error, OperationType.LIST, path);
       } catch (wrapped) {
-        onError(wrapped instanceof Error ? wrapped : new Error('ไม่สามารถโหลดข้อมูลจัดส่งได้'));
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
       }
     }
   );
@@ -232,30 +262,42 @@ export async function fetchDeliveryEvents(deliveryId: string): Promise<DeliveryE
 
 export async function createFirestoreDelivery(
   user: User,
-  _profile: FirestoreUserProfile | null,
+  profile: FirestoreUserProfile | null,
   input: CreateDeliveryFormInput
 ): Promise<string> {
-  const created = await createDeliveryViaApi(user, input);
-  return created.trackingNo;
+  if (!user.emailVerified || !isUniversityEmail(user.email)) throw new Error('อนุญาตเฉพาะบัญชี @bu.ac.th');
+  if (!profile || profile.accountStatus !== 'ACTIVE') throw new Error('บัญชียังรอผู้ดูแลระบบอนุมัติ');
+  const result = await callPrivateApi<{ trackingNo: string }>('deliveries.create', input as unknown as Record<string, unknown>);
+  return result.trackingNo;
 }
 
 export async function updateFirestoreDeliveryStatus(
   delivery: DeliveryRecord,
   user: User,
-  _profile: FirestoreUserProfile | null,
+  profile: FirestoreUserProfile | null,
   nextState: DeliveryState,
   remark: string
 ): Promise<void> {
-  await updateDeliveryStatusViaApi(user, delivery.id, nextState, remark);
+  if (!user.emailVerified || !isUniversityEmail(user.email)) throw new Error('อนุญาตเฉพาะบัญชี @bu.ac.th');
+  if (!profile || profile.accountStatus !== 'ACTIVE') throw new Error('บัญชียังไม่ได้รับอนุมัติ');
+  const isOwner = delivery.senderUid === user.uid;
+  const allowed = getAllowedNextStatesForRole(delivery.status, profile.role, isOwner);
+  if (!allowed.includes(nextState)) throw new Error('ไม่อนุญาตให้เปลี่ยนสถานะตามบทบาทหรือขั้นตอนปัจจุบัน');
+  await callPrivateApi('deliveries.transition', {
+    deliveryId: delivery.id, nextState, remark: clampText(remark, BLUEPRINT_BOUNDS.NOTE_MAX)
+  });
 }
 
+/**
+ * Guarded one-time starter seeding (Admin-triggered only, <= 10 docs).
+ */
 export async function seedSampleDeliveriesForTesting(
   user: User,
-  _profile: FirestoreUserProfile | null
+  profile: FirestoreUserProfile | null
 ): Promise<number> {
-  return seedSampleDeliveriesViaApi(user);
-}
-
-export async function fetchAdminAuditLogs(user: User): Promise<ServerAuditLogEntry[]> {
-  return fetchAuditLogsViaApi(user, 50);
+  if (!user.emailVerified || !isUniversityEmail(user.email) || !profile || profile.accountStatus !== 'ACTIVE') {
+    throw new Error('บัญชีไม่มีสิทธิ์สร้างข้อมูลทดสอบ');
+  }
+  const result = await callPrivateApi<{ created: number }>('admin.seedSamples');
+  return result.created;
 }

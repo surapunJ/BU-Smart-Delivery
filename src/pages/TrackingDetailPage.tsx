@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BellOff,
   FileUp,
   PenTool,
-  QrCode,
   RefreshCw,
 } from 'lucide-react';
 import { fetchDeliveryEvents } from '../services/firestoreDeliveryService';
@@ -15,6 +14,11 @@ import { SearchBar, SelectField } from '../components/ui/FormControls';
 import { GlassButton } from '../components/ui/GlassButton';
 import { DemoNotice, StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState, ErrorState, LoadingSkeleton } from '../components/ui/ViewStates';
+import { ProofOfDeliveryModal } from '../components/modals/ProofOfDeliveryModal';
+import { QRCodeSVG } from 'qrcode.react';
+import { uploadDeliveryAttachment } from '../modules/attachments/attachmentService';
+import { getProofOfDelivery, ProofOfDeliveryView } from '../modules/proof/proofOfDelivery';
+import { sendDeliveryNotification } from '../modules/notifications/notificationService';
 
 interface TrackingDetailPageProps {
   deliveries: DeliveryRecord[];
@@ -22,11 +26,13 @@ interface TrackingDetailPageProps {
   isLiveMode: boolean;
   isStaffOrAdmin: boolean;
   currentUid?: string;
+  currentEmail?: string;
+  userRole?: import('../types/delivery').UserRoleName | null;
   eventRefreshToken?: number;
   onSelectTrackingNo: (trackingNo: string) => void;
   onOpenStatusModal: (delivery: DeliveryRecord) => void;
   onBackToDeliveries: () => void;
-  onShowUnavailableToast: (featureName: string) => void;
+  onProofDelivered?: () => void;
 }
 
 export function TrackingDetailPage({
@@ -35,16 +41,24 @@ export function TrackingDetailPage({
   isLiveMode,
   isStaffOrAdmin,
   currentUid,
+  currentEmail,
+  userRole = null,
   eventRefreshToken = 0,
   onSelectTrackingNo,
   onOpenStatusModal,
   onBackToDeliveries,
-  onShowUnavailableToast,
+  onProofDelivered,
 }: TrackingDetailPageProps) {
   const [lookupInput, setLookupInput] = useState(selectedTrackingNo);
   const [liveEvents, setLiveEvents] = useState<DeliveryEvent[]>([]);
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [eventsError, setEventsError] = useState<string | null>(null);
+  const [proofOpen, setProofOpen] = useState(false);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [notificationBusy, setNotificationBusy] = useState(false);
+  const [integrationMessage, setIntegrationMessage] = useState('');
+  const [proofPreview, setProofPreview] = useState<ProofOfDeliveryView | null>(null);
 
   const activeDelivery = deliveries.find(
     (d) => d.trackingNo.toLowerCase() === selectedTrackingNo.trim().toLowerCase()
@@ -90,15 +104,49 @@ export function TrackingDetailPage({
     onSelectTrackingNo(lookupInput.trim());
   };
 
+
+  const handleAttachment = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !activeDelivery) return;
+    setAttachmentBusy(true); setIntegrationMessage('');
+    try {
+      const result = await uploadDeliveryAttachment(activeDelivery.id, file);
+      setIntegrationMessage(`อัปโหลด ${result.fileName} แล้ว (เก็บแบบ Private)`);
+    } catch (error) { setIntegrationMessage(error instanceof Error ? error.message : 'อัปโหลดไฟล์ไม่สำเร็จ'); }
+    finally { setAttachmentBusy(false); }
+  };
+  const handleNotify = async () => {
+    if (!activeDelivery) return;
+    setNotificationBusy(true); setIntegrationMessage('');
+    try {
+      const result = await sendDeliveryNotification(activeDelivery.id, activeDelivery.status);
+      setIntegrationMessage(result.sent ? 'ส่งคำแจ้งเตือน LINE แล้ว' : 'บันทึกคำขอแจ้งเตือนแล้ว แต่ยังไม่มี LINE User ID หรือยังไม่ได้ตั้งค่า Channel Token');
+    } catch (error) { setIntegrationMessage(error instanceof Error ? error.message : 'ส่งแจ้งเตือนไม่สำเร็จ'); }
+    finally { setNotificationBusy(false); }
+  };
+
+  useEffect(() => {
+    if (!isLiveMode || !activeDelivery || activeDelivery.status !== DeliveryState.DELIVERED) {
+      setProofPreview(null);
+      return;
+    }
+    let cancelled = false;
+    getProofOfDelivery(activeDelivery.id).then(result => { if (!cancelled) setProofPreview(result.found ? result : null); }).catch(() => { if (!cancelled) setProofPreview(null); });
+    return () => { cancelled = true; };
+  }, [isLiveMode, activeDelivery?.id, activeDelivery?.status, eventRefreshToken]);
+
   const displayedEvents = isLiveMode ? liveEvents : activeDelivery?.events ?? [];
+  const canConfirmReceipt = Boolean(isLiveMode && activeDelivery && currentEmail && activeDelivery.recipientEmail?.toLowerCase() === currentEmail.toLowerCase() && activeDelivery.status === DeliveryState.OUT_FOR_DELIVERY);
   const canUpdateStatus =
     !isLiveMode ||
-    isStaffOrAdmin ||
+    (isStaffOrAdmin && (userRole !== 'Delivery Staff' || Boolean(activeDelivery && activeDelivery.assignedCourierUid === currentUid && [DeliveryState.READY_FOR_DELIVERY, DeliveryState.OUT_FOR_DELIVERY].includes(activeDelivery.status)))) ||
     (Boolean(activeDelivery) &&
       activeDelivery?.senderUid === currentUid &&
       activeDelivery?.status === DeliveryState.PENDING_DROP_OFF);
 
   return (
+    <>
     <div className="space-y-5">
       <DemoNotice
         compact
@@ -227,23 +275,34 @@ export function TrackingDetailPage({
                 </div>
               </div>
 
-              {/* QR Preview Placeholder */}
+              {/* QR Code Tracking Tag */}
               <div className="glass-surface-subtle rounded-2xl p-4 flex items-center gap-4">
                 <div
-                  className="w-16 h-16 rounded-xl bg-white border border-slate-200 flex items-center justify-center shrink-0 text-slate-700"
-                  aria-label="ภาพตัวอย่าง QR Code"
+                  className="w-20 h-20 rounded-xl bg-white border border-slate-200 flex items-center justify-center shrink-0 p-1.5"
+                  aria-label={`QR Code สำหรับ ${activeDelivery.trackingNo}`}
                 >
-                  <QrCode className="w-10 h-10 stroke-[1.5]" aria-hidden="true" />
+                  <QRCodeSVG
+                    value={`${typeof window !== 'undefined' ? window.location.origin : ''}/?tracking=${encodeURIComponent(activeDelivery.trackingNo)}`}
+                    size={64}
+                  />
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-slate-900">
                     ป้ายกำกับ QR Code (รหัส {activeDelivery.trackingNo})
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-                    พร้อมรองรับการสแกนรับเข้า/ส่งมอบที่ Central Hub ในเฟสถัดไป
+                    สแกนเพื่อเปิดหน้าติดตามรายการนี้
                   </p>
                 </div>
               </div>
+
+              {proofPreview?.dataUrl && (
+                <div className="rounded-2xl border border-emerald-100 bg-emerald-50/60 p-3 space-y-2">
+                  <p className="text-xs font-semibold text-emerald-800">หลักฐานการรับมอบ · {proofPreview.recipientName}</p>
+                  <img src={proofPreview.dataUrl} alt="ลายเซ็นผู้รับ" className="max-h-28 rounded-xl border border-slate-200 bg-white" />
+                  <p className="text-[11px] text-slate-500">ลงนามเมื่อ {proofPreview.signedAt ? new Date(proofPreview.signedAt).toLocaleString('th-TH') : '-'}</p>
+                </div>
+              )}
 
               {/* Actions */}
               <div className="pt-2 space-y-2.5 border-t border-slate-200/70">
@@ -262,6 +321,11 @@ export function TrackingDetailPage({
                         : 'จำลองอัปเดตสถานะ'}
                     </GlassButton>
                   )}
+                  {canConfirmReceipt && (
+                    <GlassButton variant="blue" size="sm" onClick={() => setProofOpen(true)} icon={<PenTool className="w-3.5 h-3.5" aria-hidden="true" />}>
+                      ยืนยันรับและลงลายเซ็น
+                    </GlassButton>
+                  )}
                   <GlassButton
                     variant="ghost"
                     size="sm"
@@ -272,45 +336,18 @@ export function TrackingDetailPage({
                   </GlassButton>
                 </div>
 
-                <div className="pt-2 space-y-1.5">
-                  <p className="text-[11px] font-medium text-slate-400">
-                    ส่วนเสริมในเฟสถัดไป (Integration Preview)
-                  </p>
-                  <div className="divide-y divide-slate-200/60 rounded-2xl border border-slate-200/80 bg-white/50 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => onShowUnavailableToast('แนบไฟล์เอกสาร/ภาพ (Google Drive)')}
-                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-slate-600 hover:bg-white/80 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <FileUp className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>แนบไฟล์เอกสาร/ภาพ</span>
-                      </span>
-                      <span className="text-[11px] text-slate-400 whitespace-nowrap">ยังไม่เปิดใช้งาน</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onShowUnavailableToast('ลงลายเซ็นรับมอบอิเล็กทรอนิกส์')}
-                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-slate-600 hover:bg-white/80 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <PenTool className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>ลงลายเซ็นรับมอบอิเล็กทรอนิกส์</span>
-                      </span>
-                      <span className="text-[11px] text-slate-400 whitespace-nowrap">ยังไม่เปิดใช้งาน</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onShowUnavailableToast('แจ้งเตือนผ่าน LINE Messaging API')}
-                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs text-slate-600 hover:bg-white/80 transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <BellOff className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                        <span>ส่งแจ้งเตือน LINE</span>
-                      </span>
-                      <span className="text-[11px] text-slate-400 whitespace-nowrap">ยังไม่เปิดใช้งาน</span>
-                    </button>
+                <div className="pt-2 space-y-2">
+                  <p className="text-[11px] font-medium text-slate-400">เครื่องมือเสริม</p>
+                  <input ref={attachmentInputRef} type="file" accept="application/pdf,image/png,image/jpeg" className="hidden" onChange={handleAttachment} />
+                  <div className="flex flex-wrap gap-2">
+                    <GlassButton variant="secondary" size="sm" disabled={!isLiveMode || attachmentBusy} onClick={() => attachmentInputRef.current?.click()} icon={<FileUp className="w-3.5 h-3.5" />}>
+                      {attachmentBusy ? 'กำลังอัปโหลด…' : 'แนบไฟล์ (Private Drive)'}
+                    </GlassButton>
+                    <GlassButton variant="secondary" size="sm" disabled={!isLiveMode || notificationBusy} onClick={handleNotify} icon={<BellOff className="w-3.5 h-3.5" />}>
+                      {notificationBusy ? 'กำลังส่ง…' : 'แจ้งเตือน LINE'}
+                    </GlassButton>
                   </div>
+                  {integrationMessage && <p role="status" className="text-xs text-slate-600">{integrationMessage}</p>}
                 </div>
               </div>
             </div>
@@ -358,5 +395,7 @@ export function TrackingDetailPage({
         </div>
       )}
     </div>
+      <ProofOfDeliveryModal delivery={activeDelivery || null} open={proofOpen} onClose={() => setProofOpen(false)} onCompleted={() => { onProofDelivered?.(); setProofOpen(false); }} />
+    </>
   );
 }

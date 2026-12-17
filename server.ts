@@ -25,6 +25,8 @@ import type {
   AuthoritativeUserContext,
   VerifiedFirebaseToken,
 } from './server/security.ts';
+import { PrivateDataStore } from './server/privateStore.ts';
+import { dispatchPrivateRpcAction, formatRpcErrorResponse } from './server/rpcHandler.ts';
 
 interface FirebaseConfigFile {
   projectId: string;
@@ -171,6 +173,7 @@ const getGoogleCerts = createCertFetcher();
 const firestore = new FirestoreRestClient(PROJECT_ID, DATABASE_ID);
 const rateLimiter = new SlidingWindowRateLimiter(60_000, 90);
 const auditLogger = new AuditLogger(path.resolve(process.cwd(), '.data'));
+const privateStore = new PrivateDataStore(path.resolve(process.cwd(), '.data'));
 
 function generateTrackingNo(): string {
   const randomDigits = crypto.randomInt(1000, 9999);
@@ -364,9 +367,52 @@ function createServer() {
 
   const apiRouter = express.Router();
   apiRouter.use(enforceHttpsInProd);
-  apiRouter.use(express.json({ limit: '64kb' }));
   apiRouter.use(applyRateLimit);
   apiRouter.use(requireClosedSystemAuth);
+
+  // Unified Private RPC endpoint supporting Modules 1-8 actions (authenticated first before 12MB upload parse)
+  apiRouter.post(
+    '/rpc',
+    express.json({ limit: '12mb' }),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const ctx = req.userContext!;
+      const rawIdToken = req.rawIdToken!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const action = typeof body.action === 'string' ? body.action.trim() : '';
+      const payload =
+        body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+          ? (body.payload as Record<string, unknown>)
+          : {};
+      const requestId = typeof body.requestId === 'string' ? sanitizeText(body.requestId, 64) : undefined;
+
+      if (!action) {
+        res.status(400).json({
+          ok: false,
+          error: { code: 'VALIDATION_ERROR', message: 'ไม่ระบุคำสั่ง Private API' },
+          ...(requestId ? { requestId } : {}),
+        });
+        return;
+      }
+
+      try {
+        const data = await dispatchPrivateRpcAction(action, payload, ctx, rawIdToken, {
+          firestore,
+          auditLogger,
+          privateStore,
+        });
+        res.json({
+          ok: true,
+          data,
+          ...(requestId ? { requestId } : {}),
+        });
+      } catch (err) {
+        const formatted = formatRpcErrorResponse(err, requestId);
+        res.status(formatted.status).json(formatted.body);
+      }
+    }
+  );
+
+  apiRouter.use(express.json({ limit: '64kb' }));
 
   // 1. Session & Authoritative DB RBAC verification
   apiRouter.get('/session', (req: AuthenticatedRequest, res: Response) => {

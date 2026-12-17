@@ -214,6 +214,7 @@ export interface ValidationErrors {
   originDepartment?: string;
   recipientName?: string;
   destinationDepartment?: string;
+  recipientEmail?: string;
 }
 
 export function validateCreateDeliveryForm(input: CreateDeliveryFormInput): ValidationErrors {
@@ -231,6 +232,12 @@ export function validateCreateDeliveryForm(input: CreateDeliveryFormInput): Vali
   if (!input.recipientName.trim()) {
     errors.recipientName = 'กรุณาระบุชื่อผู้รับปลายทาง (ตัวอย่าง)';
   }
+  const recipientEmail = (input.recipientEmail || '').trim();
+  if (!recipientEmail) {
+    errors.recipientEmail = 'กรุณาระบุอีเมลมหาวิทยาลัยของผู้รับเพื่อยืนยันการรับมอบ';
+  } else if (!/^[^@\s]+@bu\.ac\.th$/i.test(recipientEmail)) {
+    errors.recipientEmail = 'อีเมลผู้รับต้องเป็นบัญชี @bu.ac.th';
+  }
   if (!input.destinationDepartment.trim()) {
     errors.destinationDepartment = 'กรุณาเลือกหน่วยงานปลายทาง';
   } else if (
@@ -246,4 +253,37 @@ export function validateCreateDeliveryForm(input: CreateDeliveryFormInput): Vali
 export function createDemoTrackingNo(existingCount: number): string {
   const suffix = String(9000 + existingCount * 17 + 13).slice(-4);
   return `BU-DEMO-${suffix}`;
+}
+
+
+/** Server-mirrored role transition policy. DELIVERED is reserved for verified proof of delivery. */
+export function getAllowedNextStatesForRole(
+  current: DeliveryState,
+  role: import('../types/delivery').UserRoleName | null | undefined,
+  isOwner: boolean
+): DeliveryState[] {
+  if ([DeliveryState.DELIVERED, DeliveryState.RETURNED, DeliveryState.CANCELLED].includes(current)) return [];
+  if (isOwner && current === DeliveryState.PENDING_DROP_OFF) return [DeliveryState.CANCELLED];
+  switch (role) {
+    case 'Hub Staff':
+      if (current === DeliveryState.PENDING_DROP_OFF) return [DeliveryState.RECEIVED_AT_HUB];
+      if (current === DeliveryState.RECEIVED_AT_HUB) return [DeliveryState.SORTING];
+      if (current === DeliveryState.SORTING) return [DeliveryState.READY_FOR_DELIVERY];
+      if (current === DeliveryState.DELIVERY_FAILED) return [DeliveryState.READY_FOR_DELIVERY, DeliveryState.RETURNED];
+      return [];
+    case 'Delivery Staff':
+      if (current === DeliveryState.READY_FOR_DELIVERY) return [DeliveryState.OUT_FOR_DELIVERY];
+      if (current === DeliveryState.OUT_FOR_DELIVERY) return [DeliveryState.DELIVERY_FAILED];
+      return [];
+    case 'System Admin':
+      if (current === DeliveryState.PENDING_DROP_OFF) return [DeliveryState.RECEIVED_AT_HUB];
+      if (current === DeliveryState.RECEIVED_AT_HUB) return [DeliveryState.SORTING];
+      if (current === DeliveryState.SORTING) return [DeliveryState.READY_FOR_DELIVERY];
+      if (current === DeliveryState.READY_FOR_DELIVERY) return [DeliveryState.OUT_FOR_DELIVERY];
+      if (current === DeliveryState.OUT_FOR_DELIVERY) return [DeliveryState.DELIVERY_FAILED];
+      if (current === DeliveryState.DELIVERY_FAILED) return [DeliveryState.READY_FOR_DELIVERY, DeliveryState.RETURNED];
+      return [];
+    default:
+      return [];
+  }
 }

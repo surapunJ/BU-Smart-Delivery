@@ -1,26 +1,55 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { getFirestore } from 'firebase/firestore';
+import firebaseAppletConfig from '../firebase-applet-config.json';
+
+export { isUniversityEmail } from './utils/authGuards';
+
+const env = import.meta.env;
+const hasEnvFirebaseConfig = Boolean(
+  env.VITE_FIREBASE_API_KEY &&
+    env.VITE_FIREBASE_AUTH_DOMAIN &&
+    env.VITE_FIREBASE_PROJECT_ID &&
+    env.VITE_FIREBASE_APP_ID
+);
+
+const firebaseConfig = hasEnvFirebaseConfig
+  ? {
+      apiKey: env.VITE_FIREBASE_API_KEY as string,
+      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN as string,
+      projectId: env.VITE_FIREBASE_PROJECT_ID as string,
+      storageBucket: (env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined) || undefined,
+      messagingSenderId:
+        (env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined) || undefined,
+      appId: env.VITE_FIREBASE_APP_ID as string,
+    }
+  : {
+      apiKey: firebaseAppletConfig.apiKey,
+      authDomain: firebaseAppletConfig.authDomain,
+      projectId: firebaseAppletConfig.projectId,
+      storageBucket: firebaseAppletConfig.storageBucket,
+      messagingSenderId: firebaseAppletConfig.messagingSenderId,
+      appId: firebaseAppletConfig.appId,
+    };
+
+const firestoreDatabaseId =
+  (env.VITE_FIRESTORE_DATABASE_ID as string | undefined) ||
+  firebaseAppletConfig.firestoreDatabaseId ||
+  '(default)';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account', hd: 'bu.ac.th' });
 
+export const FIREBASE_CONFIGURED = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
-export const BOOTSTRAP_ADMIN_EMAIL = 'surapun.j@bu.ac.th';
+export const FIRESTORE_DATABASE_ID = firestoreDatabaseId;
+export const BOOTSTRAP_ADMIN_EMAIL =
+  (env.VITE_BOOTSTRAP_ADMIN_EMAIL as string | undefined) || 'surapun.j@bu.ac.th';
 export const ALLOWED_UNIVERSITY_DOMAIN = '@bu.ac.th';
-
-export function isUniversityEmail(email?: string | null): boolean {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  const parts = normalized.split('@');
-  return parts.length === 2 && parts[0].length > 0 && parts[1] === 'bu.ac.th';
-}
 
 export enum OperationType {
   CREATE = 'create',
@@ -43,13 +72,14 @@ export function handleFirestoreError(
   path: string | null
 ): never {
   const rawMessage = error instanceof Error ? error.message : String(error);
-  const code = rawMessage.includes('permission') || rawMessage.includes('PERMISSION_DENIED')
-    ? 'PERMISSION_DENIED'
-    : rawMessage.includes('quota') || rawMessage.includes('RESOURCE_EXHAUSTED')
-      ? 'QUOTA_EXCEEDED'
-      : 'FIRESTORE_ERROR';
+  const code =
+    rawMessage.includes('permission') || rawMessage.includes('PERMISSION_DENIED')
+      ? 'PERMISSION_DENIED'
+      : rawMessage.includes('quota') || rawMessage.includes('RESOURCE_EXHAUSTED')
+        ? 'QUOTA_EXCEEDED'
+        : 'FIRESTORE_ERROR';
 
-  // Never log PII (emails, UIDs, or raw provider data) to browser console or errors.
+  // Never log PII (emails, UIDs, or raw provider details) to browser console or thrown errors.
   const sanitized: SanitizedFirestoreError = {
     code,
     operationType,
@@ -64,18 +94,3 @@ export function handleFirestoreError(
         : 'ไม่สามารถเชื่อมต่อข้อมูลได้ในขณะนี้'
   );
 }
-
-export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firestore connection offline.');
-      return false;
-    }
-    return true;
-  }
-}
-
-void testConnection();

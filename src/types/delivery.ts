@@ -1,4 +1,4 @@
-export type AppPage = 'dashboard' | 'deliveries' | 'tracking' | 'hub' | 'admin';
+export type AppPage = 'dashboard' | 'deliveries' | 'tracking' | 'hub' | 'reports' | 'admin';
 
 export enum DeliveryState {
   PENDING_DROP_OFF = 'PENDING_DROP_OFF',
@@ -52,6 +52,7 @@ export interface DeliveryRecord {
   recipientEmail?: string;
   destinationDepartment: string;
   assignedCourier?: string;
+  assignedCourierUid?: string;
   status: DeliveryState;
   note?: string;
   createdAt: string;

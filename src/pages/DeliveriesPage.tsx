@@ -16,12 +16,13 @@ interface DeliveriesPageProps {
   initialStatusFilter: DeliveryState | 'ALL';
   isLiveMode: boolean;
   isStaffOrAdmin: boolean;
+  isAdmin?: boolean;
   currentUid?: string;
   loadingDeliveries?: boolean;
   onOpenCreateModal: () => void;
   onSelectTracking: (trackingNo: string) => void;
   onOpenStatusModal: (delivery: DeliveryRecord) => void;
-  onShowUnavailableToast: (featureName: string) => void;
+  onGoToReports?: () => void;
 }
 
 type UiPreviewMode = 'normal' | 'loading' | 'error';
@@ -31,12 +32,13 @@ export function DeliveriesPage({
   initialStatusFilter,
   isLiveMode,
   isStaffOrAdmin,
+  isAdmin = false,
   currentUid,
   loadingDeliveries = false,
   onOpenCreateModal,
   onSelectTracking,
   onOpenStatusModal,
-  onShowUnavailableToast,
+  onGoToReports,
 }: DeliveriesPageProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<DeliveryState | 'ALL'>(initialStatusFilter);
@@ -98,17 +100,13 @@ export function DeliveriesPage({
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <GlassButton
-              variant="secondary"
-              size="md"
-              onClick={() => onShowUnavailableToast('ส่งออกรายงาน (Export)')}
-              title="เตรียมเปิดใช้งานในเฟสถัดไป"
-              icon={<Download className="w-4 h-4 text-slate-400" aria-hidden="true" />}
-            >
-              ส่งออกรายงาน
-            </GlassButton>
-          </div>
+          {isAdmin && onGoToReports && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <GlassButton variant="secondary" size="md" onClick={onGoToReports} icon={<Download className="w-4 h-4 text-slate-400" aria-hidden="true" />}>
+                รายงานและส่งออก CSV
+              </GlassButton>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-end">

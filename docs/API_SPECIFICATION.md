@@ -190,6 +190,13 @@ API ทุกตัวภายใต้ `/api/*` เป็น **Private API** �
 - **Response `200 OK`:** `{ "handlingNote": "คำแนะนำการคัดแยก 1 ประโยค" }`
 - **Audit Action:** `AI_CLASSIFY_HANDLING`
 
+### 2.5 Unified Modules 1–8 Private RPC (`POST /api/rpc`)
+
+สำหรับคำสั่งของ Modules 1–8 ทั้งหมด (ตาม [`docs/API_REFERENCE.md`](API_REFERENCE.md)) Frontend จะเรียกผ่าน `POST /api/rpc` พร้อม Header `Authorization: Bearer <Firebase_ID_Token>` (หากไม่ได้กำหนด `VITE_APPS_SCRIPT_API_URL`) โดยจำกัดขนาด JSON สูงสุด `12mb` หลังผ่านการตรวจสอบสิทธิ์แล้วเท่านั้น:
+
+- Actions ที่รองรับ: `auth.me`, `staff.lookup`, `registration.submit`, `deliveries.create`, `deliveries.transition`, `deliveries.assign`, `hub.couriers.list`, `deliveries.proofOfDelivery`, `deliveries.proof.get`, `deliveries.attachment.upload`, `admin.users.list`, `admin.users.update`, `admin.users.linkLine`, `admin.departments.list`, `admin.departments.upsert`, `admin.settings.get`, `admin.settings.update`, `admin.seedSamples`, `admin.auditLogs`, `reports.summary`, `notifications.send`
+- ไฟล์หลักฐานลายเซ็นและไฟล์แนบจัดเก็บไว้ใน `.data/private-files/` (Path-confined, ไม่เปิดเป็น Public URL) และเรียกดูได้เฉพาะผู้มีสิทธิ์ในรายการนั้นเท่านั้น
+
 ---
 
 ## 3. Role-Based Access Control (RBAC) Matrix

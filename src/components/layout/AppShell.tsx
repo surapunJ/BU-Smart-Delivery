@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   Building2,
+  BarChart3,
   Database,
   LayoutDashboard,
   LogIn,
@@ -61,6 +62,11 @@ const NAV_ITEMS: NavItem[] = [
     id: 'hub',
     label: 'Central Hub',
     icon: <Building2 className="w-4 h-4 shrink-0" aria-hidden="true" />,
+  },
+  {
+    id: 'reports',
+    label: 'รายงานและสถิติ',
+    icon: <BarChart3 className="w-4 h-4 shrink-0" aria-hidden="true" />,
   },
   {
     id: 'admin',

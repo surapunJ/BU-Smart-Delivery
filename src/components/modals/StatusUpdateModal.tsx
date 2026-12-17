@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { DeliveryRecord, DeliveryState } from '../../types/delivery';
-import { DELIVERY_STATUS_META, getSuggestedNextStates } from '../../utils/deliveryLogic';
+import { DeliveryRecord, DeliveryState, UserRoleName } from '../../types/delivery';
+import { DELIVERY_STATUS_META, getAllowedNextStatesForRole, getSuggestedNextStates } from '../../utils/deliveryLogic';
 import { SelectField, TextField } from '../ui/FormControls';
 import { GlassButton } from '../ui/GlassButton';
 import { ModalDialog } from '../ui/ModalDialog';
@@ -11,6 +11,8 @@ interface StatusUpdateModalProps {
   delivery: DeliveryRecord | null;
   isLiveMode: boolean;
   isStaffOrAdmin?: boolean;
+  userRole?: UserRoleName | null;
+  currentUid?: string;
   submitting?: boolean;
   onClose: () => void;
   onConfirmStatus: (
@@ -24,6 +26,8 @@ export function StatusUpdateModal({
   delivery,
   isLiveMode,
   isStaffOrAdmin = true,
+  userRole = null,
+  currentUid,
   submitting = false,
   onClose,
   onConfirmStatus,
@@ -32,31 +36,19 @@ export function StatusUpdateModal({
   const [remark, setRemark] = useState('');
 
   const suggested = delivery ? getSuggestedNextStates(delivery.status) : [];
-  const staffOptions =
-    suggested.length > 0
-      ? suggested
-      : (Object.keys(DELIVERY_STATUS_META) as DeliveryState[]).filter(
-          (s) => s !== delivery?.status
-        );
-
-  const allOptions =
-    isLiveMode && !isStaffOrAdmin
-      ? delivery?.status === DeliveryState.PENDING_DROP_OFF
-        ? [DeliveryState.CANCELLED]
-        : []
-      : staffOptions;
+  const owner = Boolean(delivery && currentUid && delivery.senderUid === currentUid);
+  const liveRoleOptions = delivery ? getAllowedNextStatesForRole(delivery.status, userRole, owner).filter(state => !(userRole === 'Delivery Staff' && delivery.assignedCourierUid !== currentUid)) : [];
+  const allOptions = isLiveMode ? liveRoleOptions : suggested;
 
   useEffect(() => {
     if (delivery) {
-      if (isLiveMode && !isStaffOrAdmin) {
-        setNextState(DeliveryState.CANCELLED);
-      } else {
-        const options = getSuggestedNextStates(delivery.status);
-        setNextState(options[0] ?? DeliveryState.RECEIVED_AT_HUB);
-      }
+      const options = isLiveMode
+        ? getAllowedNextStatesForRole(delivery.status, userRole, Boolean(currentUid && delivery.senderUid === currentUid)).filter(state => !(userRole === 'Delivery Staff' && delivery.assignedCourierUid !== currentUid))
+        : getSuggestedNextStates(delivery.status);
+      setNextState(options[0] ?? DeliveryState.RECEIVED_AT_HUB);
       setRemark('');
     }
-  }, [delivery, isLiveMode, isStaffOrAdmin]);
+  }, [delivery, isLiveMode, isStaffOrAdmin, userRole, currentUid]);
 
   if (!delivery) return null;
 
@@ -87,7 +79,7 @@ export function StatusUpdateModal({
           description={
             isLiveMode
               ? isStaffOrAdmin
-                ? 'ระบบจะอัปเดตสถานะล่าสุดและเพิ่มประวัติเหตุการณ์แบบแก้ไขย้อนหลังไม่ได้ตามสิทธิ์เจ้าหน้าที่'
+                ? 'ระบบจะตรวจสอบบทบาทและลำดับสถานะที่ Backend ก่อนบันทึกประวัติเหตุการณ์' 
                 : 'ผู้ส่งสามารถยกเลิกรายการได้เฉพาะเมื่อสถานะยังเป็น "รอส่งเข้า Central Hub" เท่านั้น'
               : 'โหมด Demo จะปรับข้อมูลเฉพาะในหน่วยความจำหน้าจอเท่านั้น'
           }

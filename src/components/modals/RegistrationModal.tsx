@@ -75,7 +75,7 @@ export function RegistrationModal({
           description={
             isBootstrapAdmin
               ? 'บัญชีนี้จะได้รับสิทธิ์ System Admin และสถานะ ACTIVE ทันทีเพื่อจัดการระบบและอนุมัติคำขอลงทะเบียน'
-              : 'คำขอลงทะเบียนจะบันทึกสถานะ PENDING เพื่อให้ผู้ดูแลระบบตรวจสอบและอนุมัติสิทธิ์ใช้งาน (คุณยังสามารถสร้างและติดตามรายการของตนเองได้ทันที)'
+              : 'คำขอลงทะเบียนจะบันทึกสถานะ PENDING ต้องรอผู้ดูแลระบบอนุมัติก่อนจึงจะสร้างหรือดำเนินการรายการจัดส่งได้'
           }
         />
 
@@ -137,7 +137,7 @@ export function RegistrationModal({
             disabled={submitting}
             icon={<UserCheck className="w-4 h-4" aria-hidden="true" />}
           >
-            {submitting ? 'กำลังบันทึก...' : 'ยืนยันลงทะเบียนใน Firestore'}
+            {submitting ? 'กำลังบันทึก...' : 'ส่งคำขอลงทะเบียน'}
           </GlassButton>
         </div>
       </form>

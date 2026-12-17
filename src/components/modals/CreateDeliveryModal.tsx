@@ -213,12 +213,13 @@ export function CreateDeliveryModal({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <TextField
-            label="อีเมลผู้รับ (ไม่บังคับ)"
+            label="อีเมลมหาวิทยาลัยผู้รับ *"
             type="email"
             placeholder="เช่น staff@bu.ac.th"
             value={form.recipientEmail ?? ''}
             maxLength={150}
-            onChange={(e) => setForm((prev) => ({ ...prev, recipientEmail: e.target.value }))}
+            error={errors.recipientEmail}
+            onChange={(e) => { setForm((prev) => ({ ...prev, recipientEmail: e.target.value })); if (errors.recipientEmail) setErrors((prev) => ({ ...prev, recipientEmail: undefined })); }}
           />
           <TextField
             label="หมายเหตุเพิ่มเติม (ไม่บังคับ)"

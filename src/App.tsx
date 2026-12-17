@@ -12,7 +12,9 @@ import { AdminPage } from './pages/AdminPage';
 import { CentralHubPage } from './pages/CentralHubPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DeliveriesPage } from './pages/DeliveriesPage';
+import { ReportsPage } from './pages/ReportsPage';
 import { TrackingDetailPage } from './pages/TrackingDetailPage';
+import { ServerAuditLogEntry } from './services/appScriptApi';
 import {
   createFirestoreDelivery,
   fetchAdminAuditLogs,
@@ -24,15 +26,12 @@ import {
   registerUserProfile,
   seedSampleDeliveriesForTesting,
   seedStarterDepartments,
+  ServerSessionInfo,
   subscribeLiveDeliveries,
   updateFirestoreDeliveryStatus,
   updateUserRoleOrStatus,
+  verifyClosedSystemSession,
 } from './services/firestoreDeliveryService';
-import {
-  ServerAuditLogEntry,
-  ServerSessionInfo,
-  verifyServerSession,
-} from './services/privateApiClient';
 import {
   AppPage,
   CreateDeliveryFormInput,
@@ -57,15 +56,19 @@ const PAGE_METADATA: Record<AppPage, { title: string; description: string }> = {
   },
   tracking: {
     title: 'ติดตามสถานะการจัดส่ง',
-    description: 'ตรวจสอบข้อมูลผู้ส่ง ผู้รับ และเส้นทางลำดับเวลาที่ผ่าน Central Hub',
+    description: 'ตรวจสอบข้อมูลผู้ส่ง ผู้รับ QR Code หลักฐานรับมอบ และเส้นทางลำดับเวลา',
   },
   hub: {
     title: 'พื้นที่ปฏิบัติงาน Central Hub',
-    description: 'รับเข้า คัดแยก และจัดรอบนำส่งของเจ้าหน้าที่ส่วนกลาง',
+    description: 'รับเข้า คัดแยก มอบหมาย และจัดรอบนำส่งของเจ้าหน้าที่ส่วนกลาง',
+  },
+  reports: {
+    title: 'รายงานและสถิติ',
+    description: 'สรุปปริมาณงาน สถานะ และหน่วยงานปลายทางตามช่วงวันที่ (System Admin)',
   },
   admin: {
     title: 'พื้นที่ผู้ดูแลระบบ',
-    description: 'จัดการผู้ใช้งาน หน่วยงาน บทบาท Audit Log และการเชื่อมต่อระบบปิด',
+    description: 'จัดการผู้ใช้งาน หน่วยงาน บทบาท Audit Log และการตั้งค่าระบบปิด',
   },
 };
 
@@ -118,6 +121,14 @@ export default function App() {
   const [eventRefreshToken, setEventRefreshToken] = useState(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  useEffect(() => {
+    const tracking = new URLSearchParams(window.location.search).get('tracking');
+    if (tracking) {
+      setSelectedTrackingNo(tracking);
+      setCurrentPage('tracking');
+    }
+  }, []);
+
   const isAuthorizedUser = Boolean(
     authUser && authUser.emailVerified && isUniversityEmail(authUser.email) && serverSession
   );
@@ -132,6 +143,10 @@ export default function App() {
     isAuthorizedUser &&
       (serverSession?.isStaffOrAdmin || isStaffOrAdminProfile(authUser, userProfile))
   );
+  const resolvedRole: UserRoleName | null =
+    userProfile?.role ??
+    serverSession?.role ??
+    (isBootstrapAdminEmail(authUser?.email) ? 'System Admin' : null);
   const activeDepartments = liveDepartments.length > 0 ? liveDepartments : DEMO_DEPARTMENTS;
 
   const pushToast = useCallback((tone: ToastTone, title: string, message: string) => {
@@ -179,7 +194,7 @@ export default function App() {
 
       try {
         const [sessionInfo, profile, depts] = await Promise.all([
-          verifyServerSession(user),
+          verifyClosedSystemSession(),
           fetchUserProfile(user.uid),
           fetchDepartmentsFromFirestore().catch(() => []),
         ]);
@@ -235,13 +250,13 @@ export default function App() {
 
   // 3. Load Admin directory & audit logs via Private API when Admin opens Admin page
   const refreshAdminData = useCallback(async () => {
-    if (!isAuthorizedUser || !isAdmin || !authUser) return;
+    if (!isAuthorizedUser || !isAdmin) return;
     setLoadingAdminData(true);
     try {
       const [usersList, deptsList, logsList] = await Promise.all([
-        fetchAllUsersForAdmin(authUser),
+        fetchAllUsersForAdmin(),
         fetchDepartmentsFromFirestore(),
-        fetchAdminAuditLogs(authUser),
+        fetchAdminAuditLogs(),
       ]);
       setLiveUsers(usersList);
       setLiveDepartments(deptsList);
@@ -251,7 +266,7 @@ export default function App() {
     } finally {
       setLoadingAdminData(false);
     }
-  }, [isAuthorizedUser, isAdmin, authUser, pushToast]);
+  }, [isAuthorizedUser, isAdmin, pushToast]);
 
   useEffect(() => {
     if (currentPage === 'admin' && isAuthorizedUser && isAdmin) {
@@ -297,7 +312,7 @@ export default function App() {
     setSubmittingRegistration(true);
     try {
       const created = await registerUserProfile(authUser, name, department);
-      const refreshedSession = await verifyServerSession(authUser);
+      const refreshedSession = await verifyClosedSystemSession();
       setUserProfile(created);
       setServerSession(refreshedSession);
       setRegistrationModalOpen(false);
@@ -386,14 +401,14 @@ export default function App() {
   ) => {
     if (!authUser) return;
     try {
-      await updateUserRoleOrStatus(authUser, uid, role, accountStatus);
+      await updateUserRoleOrStatus(uid, role, accountStatus);
       setLiveUsers((prev) =>
         prev.map((u) => (u.uid === uid ? { ...u, role, accountStatus } : u))
       );
       if (uid === authUser.uid) {
         setUserProfile((prev) => (prev ? { ...prev, role, accountStatus } : prev));
       }
-      const latestLogs = await fetchAdminAuditLogs(authUser).catch(() => auditLogs);
+      const latestLogs = await fetchAdminAuditLogs().catch(() => auditLogs);
       setAuditLogs(latestLogs);
       pushToast(
         'success',
@@ -406,13 +421,12 @@ export default function App() {
   };
 
   const handleSeedDepartments = async () => {
-    if (!authUser) return;
     setSeedingAction(true);
     try {
-      const added = await seedStarterDepartments(authUser);
+      const added = await seedStarterDepartments();
       const [refreshed, latestLogs] = await Promise.all([
         fetchDepartmentsFromFirestore(),
-        fetchAdminAuditLogs(authUser).catch(() => auditLogs),
+        fetchAdminAuditLogs().catch(() => auditLogs),
       ]);
       setLiveDepartments(refreshed);
       setAuditLogs(latestLogs);
@@ -433,7 +447,7 @@ export default function App() {
     setSeedingAction(true);
     try {
       const count = await seedSampleDeliveriesForTesting(authUser, userProfile);
-      const latestLogs = await fetchAdminAuditLogs(authUser).catch(() => auditLogs);
+      const latestLogs = await fetchAdminAuditLogs().catch(() => auditLogs);
       setAuditLogs(latestLogs);
       pushToast(
         'success',
@@ -518,12 +532,13 @@ export default function App() {
             initialStatusFilter={deliveriesFilter}
             isLiveMode
             isStaffOrAdmin={isStaffOrAdmin}
+            isAdmin={isAdmin}
             currentUid={authUser.uid}
             loadingDeliveries={loadingLiveDeliveries}
             onOpenCreateModal={() => setCreateModalOpen(true)}
             onSelectTracking={handleSelectTracking}
             onOpenStatusModal={setStatusModalTarget}
-            onShowUnavailableToast={handleShowUnavailableToast}
+            onGoToReports={() => setCurrentPage('reports')}
           />
         )}
 
@@ -534,11 +549,16 @@ export default function App() {
             isLiveMode
             isStaffOrAdmin={isStaffOrAdmin}
             currentUid={authUser.uid}
+            currentEmail={authUser.email ?? undefined}
+            userRole={resolvedRole}
             eventRefreshToken={eventRefreshToken}
             onSelectTrackingNo={setSelectedTrackingNo}
             onOpenStatusModal={setStatusModalTarget}
             onBackToDeliveries={() => setCurrentPage('deliveries')}
-            onShowUnavailableToast={handleShowUnavailableToast}
+            onProofDelivered={() => {
+              setEventRefreshToken((t) => t + 1);
+              pushToast('success', 'ยืนยันรับรายการสำเร็จ', 'บันทึกหลักฐานการรับมอบแล้ว');
+            }}
           />
         )}
 
@@ -547,12 +567,15 @@ export default function App() {
             deliveries={liveDeliveries}
             isLiveMode
             isStaffOrAdmin={isStaffOrAdmin}
+            userRole={resolvedRole}
+            currentUid={authUser.uid}
             onSignIn={handleSignIn}
             onSelectTracking={handleSelectTracking}
             onOpenStatusModal={setStatusModalTarget}
-            onShowUnavailableToast={handleShowUnavailableToast}
           />
         )}
+
+        {currentPage === 'reports' && <ReportsPage isAdmin={isAdmin} />}
 
         {currentPage === 'admin' && (
           <AdminPage
@@ -588,6 +611,8 @@ export default function App() {
         delivery={statusModalTarget}
         isLiveMode
         isStaffOrAdmin={isStaffOrAdmin}
+        userRole={resolvedRole}
+        currentUid={authUser.uid}
         submitting={submittingAction}
         onClose={() => setStatusModalTarget(null)}
         onConfirmStatus={handleConfirmStatus}

@@ -1,23 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
   Database,
-  FileText,
-  Lock,
   LogIn,
-  RefreshCw,
   ShieldCheck,
   Sliders,
   UserCheck,
   Users,
 } from 'lucide-react';
 import { DEMO_DEPARTMENTS, DEMO_ROLES, DEMO_USERS } from '../data/mockDeliveries';
-import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID } from '../firebase';
-import { ServerAuditLogEntry } from '../services/privateApiClient';
+import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID, FIREBASE_CONFIGURED } from '../firebase';
 import { DemoDepartment, FirestoreUserProfile, UserRoleName } from '../types/delivery';
 import { GlassButton } from '../components/ui/GlassButton';
 import { DemoNotice } from '../components/ui/StatusBadge';
 import { EmptyState, LoadingSkeleton } from '../components/ui/ViewStates';
+import { callPrivateApi, ServerAuditLogEntry } from '../services/appScriptApi';
+import { linkLineUser } from '../modules/admin/adminService';
 
 type AdminTab = 'users' | 'departments' | 'roles' | 'audit' | 'settings';
 
@@ -34,11 +32,11 @@ interface AdminPageProps {
   isAdmin: boolean;
   departments: DemoDepartment[];
   liveUsers: FirestoreUserProfile[];
-  auditLogs: ServerAuditLogEntry[];
+  auditLogs?: ServerAuditLogEntry[];
   loadingAdminData?: boolean;
   seedingAction?: boolean;
   onSignIn: () => void;
-  onRefreshAuditLogs?: () => void;
+  onRefreshAuditLogs?: () => Promise<void>;
   onUpdateUser: (
     uid: string,
     role: UserRoleName,
@@ -55,7 +53,7 @@ export function AdminPage({
   isAdmin,
   departments,
   liveUsers,
-  auditLogs,
+  auditLogs = [],
   loadingAdminData = false,
   seedingAction = false,
   onSignIn,
@@ -70,9 +68,66 @@ export function AdminPage({
   const [updatingUid, setUpdatingUid] = useState<string | null>(null);
   const [pdpaNoticePreview, setPdpaNoticePreview] = useState(true);
   const [buddhistEraPreview, setBuddhistEraPreview] = useState(true);
+  const [liveSettings, setLiveSettings] = useState({ notificationsEnabled: false, maintenanceMode: false });
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
+  const [lineIdDrafts, setLineIdDrafts] = useState<Record<string, string>>({});
+  const [localDepartments, setLocalDepartments] = useState(departments);
+  const [departmentDraft, setDepartmentDraft] = useState({ code: '', name: '', building: '' });
+  const [savingDepartment, setSavingDepartment] = useState(false);
+  const [linkingLineUid, setLinkingLineUid] = useState<string | null>(null);
 
   const canManageLive = isLiveMode && isAdmin;
-  const shownDepartments = canManageLive ? departments : DEMO_DEPARTMENTS;
+  const shownDepartments = canManageLive ? localDepartments : DEMO_DEPARTMENTS;
+
+  useEffect(() => { setLocalDepartments(departments); }, [departments]);
+
+  const saveDepartment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const code = departmentDraft.code.trim().toUpperCase();
+    const name = departmentDraft.name.trim();
+    const building = departmentDraft.building.trim();
+    if (!/^[A-Z0-9_-]{2,32}$/.test(code) || !name || !building) {
+      onShowDemoPreviewToast('ข้อมูลหน่วยงานไม่ครบ', 'กรุณากรอกรหัส ชื่อ และอาคารให้ถูกต้อง');
+      return;
+    }
+    const id = code.toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+    setSavingDepartment(true);
+    try {
+      await callPrivateApi('admin.departments.upsert', { id, code, name, building, active: true });
+      setLocalDepartments(prev => { const next = prev.filter(item => item.id !== id); return [...next, { id, code, name, building, active: true }].sort((a,b) => a.code.localeCompare(b.code)); });
+      setDepartmentDraft({ code: '', name: '', building: '' });
+      onShowDemoPreviewToast('บันทึกหน่วยงานแล้ว', `${name} ถูกบันทึกผ่าน Private API`);
+    } catch (error) { onShowDemoPreviewToast('บันทึกหน่วยงานไม่สำเร็จ', error instanceof Error ? error.message : 'เกิดข้อผิดพลาด'); }
+    finally { setSavingDepartment(false); }
+  };
+
+  const toggleDepartment = async (dept: DemoDepartment) => {
+    try {
+      await callPrivateApi('admin.departments.upsert', { id: dept.id, code: dept.code, name: dept.name, building: dept.building, active: !dept.active });
+      setLocalDepartments(prev => prev.map(item => item.id === dept.id ? { ...item, active: !item.active } : item));
+    } catch (error) { onShowDemoPreviewToast('เปลี่ยนสถานะหน่วยงานไม่สำเร็จ', error instanceof Error ? error.message : 'เกิดข้อผิดพลาด'); }
+  };
+
+  useEffect(() => {
+    if (!canManageLive || activeTab !== 'settings') return;
+    setSettingsBusy(true); setSettingsError('');
+    callPrivateApi<typeof liveSettings>('admin.settings.get').then(setLiveSettings)
+      .catch(error => setSettingsError(error instanceof Error ? error.message : 'โหลดการตั้งค่าไม่สำเร็จ'))
+      .finally(() => setSettingsBusy(false));
+  }, [canManageLive, activeTab]);
+
+  const saveLiveSettings = async (patch: Partial<typeof liveSettings>) => {
+    const next = { ...liveSettings, ...patch };
+    setSettingsBusy(true); setSettingsError('');
+    try {
+      await callPrivateApi('admin.settings.update', next);
+      setLiveSettings(next);
+      onShowDemoPreviewToast('บันทึกการตั้งค่าแล้ว', 'บันทึกการตั้งค่าระบบผ่าน Private API เรียบร้อย');
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : 'บันทึกการตั้งค่าไม่สำเร็จ');
+    } finally { setSettingsBusy(false); }
+  };
 
   const tabs: { id: AdminTab; label: string; icon: React.ReactNode }[] = [
     {
@@ -95,7 +150,7 @@ export function AdminPage({
           {
             id: 'audit' as AdminTab,
             label: 'Audit Log',
-            icon: <FileText className="w-4 h-4" aria-hidden="true" />,
+            icon: <UserCheck className="w-4 h-4" aria-hidden="true" />,
           },
         ]
       : []),
@@ -130,19 +185,19 @@ export function AdminPage({
       {canManageLive ? (
         <DemoNotice
           tone="emerald"
-          title="ผู้ดูแลระบบ (System Admin · Closed System Private API)"
-          description="ทุกคำสั่งอนุมัติสิทธิ์ นำเข้าหน่วยงาน และตรวจสอบ Audit Log ทำงานผ่าน Private API ที่ตรวจสอบ ID Token และสิทธิ์จากฐานข้อมูลบนเซิร์ฟเวอร์"
+          title="ผู้ดูแลระบบ (System Admin · Cloud Firestore Live)"
+          description="คุณสามารถอนุมัติคำขอลงทะเบียน ปรับบทบาทผู้ใช้งาน นำเข้าข้อมูลหน่วยงานเริ่มต้น และตรวจสอบสถานะการเชื่อมต่อ Firebase ได้จากหน้านี้"
         />
       ) : isLiveMode ? (
         <DemoNotice
           tone="amber"
           title="จำกัดสิทธิ์เฉพาะผู้ดูแลระบบ (System Admin)"
-          description="บัญชีปัจจุบันไม่มีสิทธิ์ System Admin ในการแก้ไขผู้ใช้งานหรือหน่วยงานบน Firestore"
+          description="บัญชีปัจจุบันไม่มีสิทธิ์ System Admin ในการแก้ไขผู้ใช้งานหรือหน่วยงานบน Firestore (กำลังแสดงข้อมูลตัวอย่าง UI Preview)"
         />
       ) : (
         <DemoNotice
-          title="ตัวอย่างหน้าจอผู้ดูแลระบบ"
-          description="เข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (@bu.ac.th) เพื่อจัดการข้อมูลจริง"
+          title="ตัวอย่างหน้าจอผู้ดูแลระบบ (Demo UI Preview)"
+          description="เข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบผ่าน Google เพื่ออนุมัติคำขอลงทะเบียนและจัดการข้อมูลจริงบน Cloud Firestore"
           action={
             <GlassButton
               variant="blue"
@@ -185,8 +240,8 @@ export function AdminPage({
             <div>
               <h2 className="text-base font-bold text-slate-900">
                 {canManageLive
-                  ? 'ผู้ใช้งานในระบบ (Cloud Firestore · Server RBAC)'
-                  : 'รายชื่อผู้ใช้งานตัวอย่าง'}
+                  ? 'ผู้ใช้งานในระบบ (Cloud Firestore)'
+                  : 'รายชื่อผู้ใช้งานตัวอย่าง (DEMO)'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {canManageLive
@@ -194,14 +249,7 @@ export function AdminPage({
                   : 'ข้อมูลสมมติสำหรับออกแบบตารางอนุมัติคำขอลงทะเบียน'}
               </p>
             </div>
-            <GlassButton
-              variant="secondary"
-              size="sm"
-              onClick={() => onShowUnavailableToast('ซิงค์รายชื่อบุคลากรจาก Google Sheets (DATA)')}
-              icon={<Lock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />}
-            >
-              ซิงค์ Google Sheets (เร็วๆ นี้)
-            </GlassButton>
+            <p className="max-w-xs text-right text-[11px] text-slate-500">ทะเบียนบุคลากรถูกตรวจสอบแบบรายอีเมลผ่าน Backend ระหว่างลงทะเบียน โดยไม่เปิดรายชื่อทั้งมหาวิทยาลัยให้ผู้ใช้ทั่วไป</p>
           </div>
 
           {canManageLive ? (
@@ -213,7 +261,7 @@ export function AdminPage({
               <div className="p-5">
                 <EmptyState
                   title="ยังไม่มีข้อมูลผู้ใช้งานที่ลงทะเบียนใน Firestore"
-                  description="เมื่อผู้ใช้เข้าสู่ระบบด้วย Google (@bu.ac.th) และลงทะเบียนโปรไฟล์ ข้อมูลจะปรากฏในตารางนี้"
+                  description="เมื่อผู้ใช้เข้าสู่ระบบด้วย Google และลงทะเบียนโปรไฟล์ ข้อมูลจะปรากฏในตารางนี้"
                 />
               </div>
             ) : (
@@ -226,6 +274,7 @@ export function AdminPage({
                       <th className="py-3 px-4 whitespace-nowrap">หน่วยงาน</th>
                       <th className="py-3 px-4 whitespace-nowrap">บทบาท</th>
                       <th className="py-3 px-4 whitespace-nowrap">สถานะบัญชี</th>
+                      <th className="py-3 px-4 whitespace-nowrap">LINE User ID</th>
                       <th className="py-3 px-4 text-right whitespace-nowrap">การดำเนินการ</th>
                     </tr>
                   </thead>
@@ -271,6 +320,12 @@ export function AdminPage({
                                 : 'รออนุมัติ (PENDING)'}
                             </span>
                           </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <input aria-label={`LINE User ID ของ ${user.name}`} value={lineIdDrafts[user.uid] || ''} onChange={e => setLineIdDrafts(prev => ({ ...prev, [user.uid]: e.target.value }))} placeholder="U + 32 ตัวอักษร" className="w-36 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-mono" />
+                              <button type="button" disabled={linkingLineUid === user.uid || !lineIdDrafts[user.uid]} onClick={async () => { setLinkingLineUid(user.uid); try { await linkLineUser(user.uid, lineIdDrafts[user.uid].trim()); onShowDemoPreviewToast('เชื่อม LINE แล้ว', `บันทึก LINE User ID ให้ ${user.name} แล้ว`); } catch (error) { onShowDemoPreviewToast('เชื่อม LINE ไม่สำเร็จ', error instanceof Error ? error.message : 'เกิดข้อผิดพลาด'); } finally { setLinkingLineUid(null); } }} className="rounded-lg bg-emerald-50 px-2 py-1.5 text-[10px] font-semibold text-emerald-700 disabled:opacity-40">{linkingLineUid === user.uid ? '…' : 'บันทึก'}</button>
+                            </div>
+                          </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap">
                             <GlassButton
                               variant={user.accountStatus === 'PENDING' ? 'blue' : 'ghost'}
@@ -301,7 +356,7 @@ export function AdminPage({
                     <th className="py-3 px-4 whitespace-nowrap">ชื่อ-นามสกุล (ตัวอย่าง)</th>
                     <th className="py-3 px-4 whitespace-nowrap">อีเมลตัวอย่าง</th>
                     <th className="py-3 px-4 whitespace-nowrap">หน่วยงาน</th>
-                    <th className="py-3 px-4 whitespace-nowrap">บทบาท</th>
+                    <th className="py-3 px-4 whitespace-nowrap">บทบาท (Demo)</th>
                     <th className="py-3 px-4 whitespace-nowrap">สถานะบัญชี</th>
                     <th className="py-3 px-4 text-right whitespace-nowrap">การดำเนินการ</th>
                   </tr>
@@ -327,7 +382,9 @@ export function AdminPage({
                               : 'bg-amber-50 text-amber-800 border-amber-200'
                           }`}
                         >
-                          {user.accountStatus === 'ACTIVE' ? 'ใช้งานได้' : 'รออนุมัติ (PENDING)'}
+                          {user.accountStatus === 'ACTIVE'
+                            ? 'ใช้งานได้ (Demo)'
+                            : 'รออนุมัติ (PENDING)'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
@@ -335,10 +392,14 @@ export function AdminPage({
                           variant="ghost"
                           size="sm"
                           onClick={() =>
-                            onShowUnavailableToast('จัดการสิทธิ์ผู้ใช้งาน (เฉพาะ System Admin)')
+                            onShowUnavailableToast(
+                              user.accountStatus === 'PENDING'
+                                ? 'อนุมัติคำขอลงทะเบียนผู้ใช้ (ต้องเข้าสู่ระบบ Admin)'
+                                : 'แก้ไขบทบาทผู้ใช้งาน (ต้องเข้าสู่ระบบ Admin)'
+                            )
                           }
                         >
-                          จัดการ
+                          {user.accountStatus === 'PENDING' ? 'อนุมัติ (Demo)' : 'จัดการ (Demo)'}
                         </GlassButton>
                       </td>
                     </tr>
@@ -357,7 +418,7 @@ export function AdminPage({
               <h2 className="text-base font-bold text-slate-900">
                 {canManageLive
                   ? 'หน่วยงานภายใน (Cloud Firestore)'
-                  : 'หน่วยงานภายในตัวอย่าง'}
+                  : 'หน่วยงานภายในตัวอย่าง (DEMO)'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 ใช้สำหรับเลือกต้นทาง/ปลายทางเมื่อสร้างคำขอจัดส่ง
@@ -381,19 +442,28 @@ export function AdminPage({
                   onClick={onSeedSampleDeliveries}
                   icon={<Database className="w-3.5 h-3.5" aria-hidden="true" />}
                 >
-                  {seedingAction ? 'กำลังนำเข้า...' : 'นำเข้าพัสดุทดสอบ (4 รายการ)'}
+                  {seedingAction ? 'กำลังนำเข้า...' : 'นำเข้าพัสดุทดสอบ (3 รายการ)'}
                 </GlassButton>
               </div>
             ) : (
               <GlassButton
                 variant="secondary"
                 size="sm"
-                onClick={() => onShowUnavailableToast('จัดการหน่วยงาน (เฉพาะ System Admin)')}
+                onClick={() => onShowUnavailableToast('จัดการหน่วยงาน (ต้องเข้าสู่ระบบ Admin)')}
               >
-                เพิ่มหน่วยงาน
+                เพิ่มหน่วยงาน (Demo)
               </GlassButton>
             )}
           </div>
+
+          {canManageLive && (
+            <form onSubmit={saveDepartment} className="px-5 py-4 border-b border-slate-200/70 grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+              <input value={departmentDraft.code} onChange={e => setDepartmentDraft(prev => ({ ...prev, code: e.target.value }))} placeholder="รหัสหน่วยงาน" maxLength={32} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs" />
+              <input value={departmentDraft.name} onChange={e => setDepartmentDraft(prev => ({ ...prev, name: e.target.value }))} placeholder="ชื่อหน่วยงาน" maxLength={120} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs" />
+              <input value={departmentDraft.building} onChange={e => setDepartmentDraft(prev => ({ ...prev, building: e.target.value }))} placeholder="อาคาร" maxLength={100} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs" />
+              <GlassButton type="submit" variant="blue" size="sm" disabled={savingDepartment}>{savingDepartment ? 'กำลังบันทึก…' : 'เพิ่ม/บันทึกหน่วยงาน'}</GlassButton>
+            </form>
+          )}
 
           {canManageLive && loadingAdminData ? (
             <div className="p-5">
@@ -432,6 +502,9 @@ export function AdminPage({
                   >
                     {dept.active ? 'เปิดรับ-ส่ง' : 'ปิดปรับปรุง'}
                   </span>
+                  {canManageLive && (
+                    <button type="button" onClick={() => void toggleDepartment(dept)} className="self-start sm:self-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50">{dept.active ? 'ปิดใช้งาน' : 'เปิดใช้งาน'}</button>
+                  )}
                 </div>
               ))}
             </div>
@@ -457,75 +530,57 @@ export function AdminPage({
       )}
 
       {activeTab === 'audit' && canManageLive && (
-        <section className="glass-surface rounded-3xl overflow-hidden" aria-label="Audit Logs">
+        <section className="glass-surface rounded-3xl overflow-hidden" aria-label="บันทึก Audit Log">
           <div className="px-5 py-4 border-b border-slate-200/70 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                บันทึกเหตุการณ์ความปลอดภัย (Server Audit Log)
+                Server Audit Log (Closed System)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                บันทึกกิจกรรมสำคัญจาก Private API โดยปิดบังข้อมูลส่วนบุคคล (PII Redacted)
+                บันทึกเหตุการณ์สำคัญและผลการตรวจสอบสิทธิ์ฝั่ง Backend โดยไม่เปิดเผยข้อมูลส่วนบุคคล
               </p>
             </div>
             {onRefreshAuditLogs && (
-              <GlassButton
-                variant="secondary"
-                size="sm"
-                onClick={onRefreshAuditLogs}
-                icon={<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />}
-              >
+              <GlassButton variant="secondary" size="sm" onClick={() => void onRefreshAuditLogs()}>
                 รีเฟรช Audit Log
               </GlassButton>
             )}
           </div>
-
           {auditLogs.length === 0 ? (
             <div className="p-5">
               <EmptyState
-                title="ยังไม่มีรายการ Audit Log ในรอบการทำงานนี้"
-                description="เมื่อมีการยืนยันตัวตน สร้างรายการ อัปเดตสถานะ หรือเปลี่ยนแปลงสิทธิ์ บันทึกจะแสดงที่นี่"
+                title="ยังไม่มีรายการ Audit Log"
+                description="กิจกรรมสำคัญที่ผ่าน Private API จะแสดงในตารางนี้"
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200/80 bg-white/40 font-semibold text-slate-600">
-                    <th className="py-3 px-4 whitespace-nowrap">เวลา (UTC)</th>
-                    <th className="py-3 px-4 whitespace-nowrap">เหตุการณ์</th>
-                    <th className="py-3 px-4 whitespace-nowrap">บทบาท</th>
-                    <th className="py-3 px-4 whitespace-nowrap">ผลลัพธ์</th>
-                    <th className="py-3 px-4">สรุปรายการ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200/60">
-                  {auditLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-white/60 transition-colors">
-                      <td className="py-3 px-4 font-mono text-slate-500 whitespace-nowrap">
-                        {log.timestamp.replace('T', ' ').slice(0, 19)}
-                      </td>
-                      <td className="py-3 px-4 font-mono font-semibold text-slate-800 whitespace-nowrap">
-                        {log.action}
-                      </td>
-                      <td className="py-3 px-4 text-slate-700 whitespace-nowrap">{log.actorRole}</td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md font-medium border ${
-                            log.outcome === 'SUCCESS'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : log.outcome === 'DENIED'
-                                ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                : 'bg-red-50 text-red-700 border-red-200'
-                          }`}
-                        >
-                          {log.outcome}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-slate-600">{log.summary}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="divide-y divide-slate-200/60">
+              {auditLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs hover:bg-white/60 transition-colors"
+                >
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-slate-900">{log.action}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          log.outcome === 'SUCCESS'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : log.outcome === 'DENIED'
+                              ? 'bg-red-50 text-red-700'
+                              : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {log.outcome}
+                      </span>
+                      <span className="text-slate-500">{log.actorRole}</span>
+                    </div>
+                    <p className="text-slate-600">{log.summary}</p>
+                  </div>
+                  <div className="text-slate-400 font-mono shrink-0">{log.timestamp}</div>
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -539,7 +594,7 @@ export function AdminPage({
                 การแสดงผลและมาตรฐานความปลอดภัย
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                มาตรฐาน Closed System, PDPA Level 3 และ Backend RBAC บังคับใช้งานจริงแล้ว
+                สวิตช์ด้านล่างเป็นตัวอย่างมุมมองเท่านั้น ต้องตรวจสอบประกาศ PDPA และ Firestore Rules ก่อนใช้งานจริง
               </p>
             </div>
 
@@ -562,7 +617,7 @@ export function AdminPage({
                   setPdpaNoticePreview(next);
                   onShowDemoPreviewToast(
                     'อัปเดตมุมมองการตั้งค่า',
-                    `ตั้งค่าการแสดงผล PDPA เป็น "${next ? 'เปิด' : 'ปิด'}"`
+                    `ตั้งค่าการแสดงผล PDPA ในตัวอย่างเป็น "${next ? 'เปิด' : 'ปิด'}"`
                   );
                 }}
                 className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
@@ -619,28 +674,18 @@ export function AdminPage({
           <div className="glass-surface rounded-3xl p-5 space-y-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                สถาปัตยกรรมระบบปิด (Closed System Security)
+                สถานะการเชื่อมต่อระบบ (Closed System & Firebase)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                ตรวจสอบสถานะการป้องกัน API และโครงสร้างฐานข้อมูล
+                ตรวจสอบโปรเจกต์ Firebase และความพร้อมของ Private API ฝั่งเซิร์ฟเวอร์
               </p>
             </div>
 
             <div className="divide-y divide-slate-200/60 text-xs">
               {[
                 {
-                  name: 'Closed System Domain Policy',
-                  status: 'เฉพาะ @bu.ac.th เท่านั้น',
-                  tone: 'text-emerald-700 font-semibold',
-                },
-                {
-                  name: 'Private Backend API (/api/*)',
-                  status: 'Token + Server RBAC + Rate Limit',
-                  tone: 'text-emerald-700 font-medium',
-                },
-                {
                   name: 'Firebase Project ID',
-                  status: FIREBASE_PROJECT_ID,
+                  status: FIREBASE_CONFIGURED ? FIREBASE_PROJECT_ID : 'ยังไม่ได้ตั้งค่า BU Firebase',
                   tone: 'text-slate-800 font-mono',
                 },
                 {
@@ -649,20 +694,41 @@ export function AdminPage({
                   tone: 'text-emerald-700 font-mono font-medium',
                 },
                 {
-                  name: 'Server-side AI Proxy (GEMINI_API_KEY)',
-                  status: 'Server Env Only (No Client Key)',
-                  tone: 'text-blue-700 font-medium',
+                  name: 'Private API & Domain Gate (@bu.ac.th)',
+                  status: isLiveMode ? 'ยืนยันตัวตนและโทเค็นฝั่ง Server แล้ว' : 'รอเข้าสู่ระบบ @bu.ac.th',
+                  tone: isLiveMode ? 'text-emerald-700 font-medium' : 'text-blue-700',
+                },
+                {
+                  name: 'Server-Side AI Proxy (/api/ai/*)',
+                  status: 'จำกัดเฉพาะ Staff/Admin · อ่าน Key จาก Server Env',
+                  tone: 'text-blue-700',
+                },
+                {
+                  name: 'LINE Messaging API Proxy',
+                  status: 'พร้อมผูก LINE User ID โดย System Admin',
+                  tone: 'text-slate-600',
                 },
               ].map((item) => (
                 <div key={item.name} className="py-3 flex items-center justify-between gap-3">
                   <span className="font-medium text-slate-800">{item.name}</span>
-                  <span className={`${item.tone} truncate max-w-[240px] text-right`} title={item.status}>
+                  <span className={`${item.tone} truncate max-w-[220px] text-right`} title={item.status}>
                     {item.status}
                   </span>
                 </div>
               ))}
             </div>
           </div>
+          {canManageLive && (
+            <div className="glass-surface rounded-3xl p-5 space-y-4 lg:col-span-2">
+              <div><h3 className="font-bold text-slate-900">การตั้งค่าระบบจริง (Private API)</h3><p className="text-xs text-slate-500 mt-1">บันทึกลง Firestore ผ่าน Backend โดยตรวจสอบสิทธิ์ System Admin</p></div>
+              {settingsError && <p role="alert" className="text-xs text-red-600">{settingsError}</p>}
+              <div className="grid sm:grid-cols-2 gap-4">
+                <label className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3 text-sm"><span>เปิดการแจ้งเตือน LINE</span><input type="checkbox" checked={liveSettings.notificationsEnabled} disabled={settingsBusy} onChange={e => void saveLiveSettings({ notificationsEnabled: e.target.checked })}/></label>
+                <label className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 p-3 text-sm"><span>โหมดปิดปรับปรุงระบบ</span><input type="checkbox" checked={liveSettings.maintenanceMode} disabled={settingsBusy} onChange={e => void saveLiveSettings({ maintenanceMode: e.target.checked })}/></label>
+              </div>
+              {settingsBusy && <p className="text-xs text-slate-400">กำลังติดต่อ Private API…</p>}
+            </div>
+          )}
         </section>
       )}
     </div>
